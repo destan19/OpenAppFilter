@@ -3591,6 +3591,8 @@ static struct json_object *build_feature_info_object(void)
     }
 
     json_object_object_add(data_obj, "loaded", json_object_new_int(loaded));
+    json_object_object_add(data_obj, "is_factory",
+                           json_object_new_boolean(loaded && fwx_feature_is_upgraded() == 0));
     json_object_object_add(data_obj, "version", json_object_new_string(version));
     json_object_object_add(data_obj, "type", json_object_new_int(feature_type));
     json_object_object_add(data_obj, "free", json_object_new_int(feature_free));

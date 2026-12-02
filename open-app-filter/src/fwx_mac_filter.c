@@ -805,6 +805,7 @@ struct json_object *fwx_api_get_mac_filter_rules(struct json_object *req_obj) {
     }
     
     json_object_object_add(data_obj, "list", rules_array);
+    fwx_add_device_time(data_obj);
     uci_free_context(uci_ctx);
     
     LOG_DEBUG("Returning %d macfilter rules\n", json_object_array_length(rules_array));

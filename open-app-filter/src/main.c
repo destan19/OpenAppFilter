@@ -38,6 +38,8 @@ int g_fwxd_debug_mode = 0;
 int g_fwx_config_chage = 1;
 int g_hnat_init = 0;
 int g_feature_update = 0;
+static volatile sig_atomic_t feature_upgrade_requested;
+static void process_feature_upgrade(void);
 
 extern void check_and_cleanup_history_data_by_size(void);
 extern void collect_interface_traffic_rate(void);
@@ -259,6 +261,8 @@ int reload_feature(void){
             LOG_ERROR("Failed to decrypt restored feature file\n");
             return -1;
         }
+        if (fwx_feature_record_restore() < 0)
+            LOG_ERROR("Failed to restore feature upgrade marker");
     }
     fwx_feature_replace_data(feature_data, feature_len);
     init_app_name_table();
@@ -387,6 +391,11 @@ void fwx_timeout_handler(struct uloop_timeout *t)
         }
     }
 
+    if (feature_upgrade_requested) {
+        feature_upgrade_requested = 0;
+        process_feature_upgrade();
+    }
+
     if (g_feature_update == 1 && fwx_nl_fd.fd > 0){
         if (0 == reload_feature()){
             g_feature_update = 0;
@@ -424,13 +433,12 @@ void init_system_config_to_proc(void) {
     }
 }
 
-void fwx_handle_sigusr1(int sig) {
+static void process_feature_upgrade(void) {
     char version[64] = {0};
     char format[32] = {0};
     int status_code = FEATURE_UPGRADE_FAILED;
     int process_ret;
 
-    (void)sig;
     LOG_WARN("Received feature upgrade signal, candidate=%s\n",
              FWX_FEATURE_CANDIDATE_PATH);
     if (access(FWX_FEATURE_CANDIDATE_PATH, F_OK) != 0) {
@@ -462,6 +470,12 @@ void fwx_handle_sigusr1(int sig) {
     }
     LOG_WARN("Feature candidate processing complete, status=%d\n",
              FEATURE_UPGRADE_SUCCESS);
+}
+
+static void fwx_handle_sigusr1(int sig)
+{
+    (void)sig;
+    feature_upgrade_requested = 1;
 }
 
 void fwx_handle_sigusr2(int sig) {

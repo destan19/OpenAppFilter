@@ -122,6 +122,17 @@ int fwx_check_time(fwx_time_config_t *t_config, fwx_run_time_status_t *status) {
 }
 
 
+void fwx_add_device_time(struct json_object *data_obj)
+{
+    time_t now = time(NULL);
+    struct tm local_time;
+    char text[32];
+
+    if (now != (time_t)-1 && localtime_r(&now, &local_time) &&
+        strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%S", &local_time) > 0)
+        json_object_object_add(data_obj, "device_time", json_object_new_string(text));
+}
+
 struct json_object * fwx_gen_api_response_data(int code, struct json_object *data_obj){
     struct json_object *root_obj = json_object_new_object();
     if (!root_obj)

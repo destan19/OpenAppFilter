@@ -23,6 +23,8 @@ int fwx_feature_validate_candidate(char *version, size_t version_len,
                                    char *format, size_t format_len);
 int fwx_feature_apply_candidate(void);
 int fwx_feature_restore_backup(void);
+int fwx_feature_is_upgraded(void);
+int fwx_feature_record_restore(void);
 int fwx_feature_process_candidate(char *version, size_t version_len,
                                   char *format, size_t format_len,
                                   int *status_code,

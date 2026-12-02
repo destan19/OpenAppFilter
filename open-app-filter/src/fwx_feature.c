@@ -6,6 +6,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "fwx_feature.h"
+#include "fwx.h"
+
+#define FEATURE_UPGRADED_KEY "fwx.global.feature_upgraded"
+#define FEATURE_BACKUP_UPGRADED_KEY "fwx.global.feature_backup_upgraded"
+
+static int save_feature_upgrade_flags(int upgraded, int backup_upgraded);
 
 #define FEATURE_HEADER_SIZE 24U
 #define FEATURE_FORMAT_VERSION 1U
@@ -290,14 +296,21 @@ int fwx_feature_apply_candidate(void)
 {
     const char *backup_temporary = FWX_FEATURE_BACKUP_PATH ".tmp";
     const char *target_temporary = FWX_FEATURE_BIN_PATH ".tmp";
+    int previous_upgraded = fwx_feature_is_upgraded();
+    int have_current = access(FWX_FEATURE_BIN_PATH, F_OK) == 0;
 
-    if (access(FWX_FEATURE_BIN_PATH, F_OK) == 0 &&
+    if (have_current &&
         copy_file_atomic(FWX_FEATURE_BIN_PATH, FWX_FEATURE_BACKUP_PATH,
                          backup_temporary) < 0)
         return FWX_FEATURE_APPLY_BACKUP_FAILED;
     if (copy_file_atomic(FWX_FEATURE_CANDIDATE_PATH, FWX_FEATURE_BIN_PATH,
-                         target_temporary) < 0)
+                         target_temporary) < 0) {
+        if (have_current && save_feature_upgrade_flags(previous_upgraded, previous_upgraded) < 0)
+            LOG_ERROR("Failed to save feature backup marker");
         return FWX_FEATURE_APPLY_TARGET_FAILED;
+    }
+    if (save_feature_upgrade_flags(1, previous_upgraded) < 0)
+        LOG_ERROR("Failed to save feature upgrade marker");
     unlink(FWX_FEATURE_CANDIDATE_PATH);
     return 0;
 }
@@ -330,10 +343,59 @@ int fwx_feature_process_candidate(char *version, size_t version_len,
     return 0;
 }
 
+static int feature_upgrade_flag(char *key)
+{
+    struct uci_context *ctx = uci_alloc_context();
+    int upgraded;
+
+    if (!ctx)
+        return -1;
+    upgraded = fwx_uci_get_int_value(ctx, key) == 1;
+    uci_free_context(ctx);
+    return upgraded;
+}
+
+int fwx_feature_is_upgraded(void)
+{
+    return feature_upgrade_flag(FEATURE_UPGRADED_KEY);
+}
+
+static int save_feature_upgrade_flags(int upgraded, int backup_upgraded)
+{
+    struct uci_context *ctx = uci_alloc_context();
+    struct uci_ptr ptr;
+    char current[sizeof(FEATURE_UPGRADED_KEY) + 2];
+    char backup[sizeof(FEATURE_BACKUP_UPGRADED_KEY) + 2];
+    int ret = -1;
+
+    if (!ctx || upgraded < 0 || backup_upgraded < 0)
+        goto out;
+    snprintf(current, sizeof(current), "%s=%d", FEATURE_UPGRADED_KEY, upgraded);
+    snprintf(backup, sizeof(backup), "%s=%d", FEATURE_BACKUP_UPGRADED_KEY, backup_upgraded);
+    if (uci_lookup_ptr(ctx, &ptr, current, true) == UCI_OK &&
+        uci_set(ctx, &ptr) == UCI_OK &&
+        uci_lookup_ptr(ctx, &ptr, backup, true) == UCI_OK &&
+        uci_set(ctx, &ptr) == UCI_OK &&
+        uci_save(ctx, ptr.p) == UCI_OK &&
+        uci_commit(ctx, &ptr.p, false) == UCI_OK)
+        ret = 0;
+out:
+    if (ctx)
+        uci_free_context(ctx);
+    return ret;
+}
+
 int fwx_feature_restore_backup(void)
 {
     return copy_file_atomic(FWX_FEATURE_BACKUP_PATH, FWX_FEATURE_BIN_PATH,
                             FWX_FEATURE_BIN_PATH ".restore");
+}
+
+int fwx_feature_record_restore(void)
+{
+    int upgraded = feature_upgrade_flag(FEATURE_BACKUP_UPGRADED_KEY);
+
+    return save_feature_upgrade_flags(upgraded, upgraded);
 }
 
 

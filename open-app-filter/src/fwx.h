@@ -123,6 +123,7 @@ typedef struct fwx_run_time_status{
 void fwx_init_time_status(fwx_run_time_status_t *status);
 int fwx_check_time(fwx_time_config_t *t_config, fwx_run_time_status_t *status);
 struct json_object *fwx_gen_api_response_data(int code, struct json_object *data_obj);
+void fwx_add_device_time(struct json_object *data_obj);
 
 
 #endif
