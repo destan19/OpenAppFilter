@@ -141,25 +141,29 @@ int fwx_del_mac_from_rule(int rule_id, const unsigned char *mac) {
 	return -1;
 }
 
-mac_filter_rule_t *fwx_match_mac_filter_rule(const unsigned char *mac) {
+bool fwx_match_mac_filter_rule(const unsigned char *mac, int *rule_id) {
 	mac_filter_rule_t *rule;
 	struct mac_node *node;
 
 	mac_filter_read_lock();
 	list_for_each_entry(rule, &mac_filter_rule_list, list) {
 		if (rule->mode == MAC_FILTER_MODE_ALL_USERS) {
+			if (rule_id)
+				*rule_id = rule->rule_id;
 			mac_filter_read_unlock();
-			return rule;
+			return true;
 		}
 
 		node = fwx_find_mac_node(&rule->mac_list, mac);
 		if (node) {
+			if (rule_id)
+				*rule_id = rule->rule_id;
 			mac_filter_read_unlock();
-			return rule;
+			return true;
 		}
 	}
 	mac_filter_read_unlock();
-	return NULL;
+	return false;
 }
 
 int fwx_api_add_mac_filter_rule(cJSON *data_obj) {

@@ -31,7 +31,7 @@ void fwx_add_mac_node(mac_config_t *config, const unsigned char *mac) {
     struct mac_node *new_node;
     int hash = mac_hash(mac);
 
-    new_node = kmalloc(sizeof(struct mac_node), GFP_KERNEL);
+    new_node = kmalloc(sizeof(struct mac_node), GFP_ATOMIC);
     if (!new_node) {
         pr_err("Memory allocation failed\n");
         return;

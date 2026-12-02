@@ -1731,6 +1731,7 @@ int fwx_match_feature(flow_info_t *flow)
 
 	memset(&stat, 0x0, sizeof(stat));
 	flow->match_by_dns = 0;
+	flow->feature_ignore = 0;
 	feature_list_read_lock();
 
 	if (is_quic_flow(flow)) {
@@ -1749,7 +1750,7 @@ int fwx_match_feature(flow_info_t *flow)
 
 
 		flow->app_id = node->app_id;
-		flow->feature = node;
+		flow->feature_ignore = node->ignore;
 		strncpy(flow->app_name, node->app_name, sizeof(flow->app_name) - 1);
 		feature_list_read_unlock();
 		return AF_TRUE;
@@ -1759,7 +1760,7 @@ int fwx_match_feature(flow_info_t *flow)
 	if (node) {
 		AF_LMT_INFO("match dns regex feature, appid=%d, feature = %s\n", node->app_id, node->feature);
 		flow->app_id = node->app_id;
-		flow->feature = node;
+		flow->feature_ignore = node->ignore;
 		strncpy(flow->app_name, node->app_name, sizeof(flow->app_name) - 1);
 		feature_list_read_unlock();
 		return AF_TRUE;
@@ -1769,7 +1770,7 @@ int fwx_match_feature(flow_info_t *flow)
 	if (node) {
 		AF_LMT_DEBUG("match feature, appid=%d, feature = %s\n", node->app_id, node->feature);
 		flow->app_id = node->app_id;
-		flow->feature = node;
+		flow->feature_ignore = node->ignore;
 		strncpy(flow->app_name, node->app_name, sizeof(flow->app_name) - 1);
 		feature_list_read_unlock();
 		return AF_TRUE;
@@ -1919,6 +1920,7 @@ int dpi_dns_proto(flow_info_t *flow)
 
 int match_app_filter_rule(int appid, af_client_info_t *client)
 {
+	int rule_id;
 
 	if (!g_appfilter_enable) {
 		return AF_FALSE;
@@ -1929,9 +1931,8 @@ int match_app_filter_rule(int appid, af_client_info_t *client)
 		return AF_FALSE;
 	}
 
-	app_filter_rule_t *rule = fwx_match_app_filter_rule(appid, client->mac);
-	if (rule) {
-		AF_LMT_INFO("drop appid = %d, rule_id = %d\n", appid, rule->rule_id);
+	if (fwx_match_app_filter_rule(appid, client->mac, &rule_id)) {
+		AF_LMT_INFO("drop appid = %d, rule_id = %d\n", appid, rule_id);
 		return AF_TRUE;
 	}
 	return AF_FALSE;
@@ -1939,6 +1940,7 @@ int match_app_filter_rule(int appid, af_client_info_t *client)
 
 int match_mac_filter_rule(af_client_info_t *client)
 {
+	int rule_id;
 
 	if (!g_mac_filter_enable) {
 		return AF_FALSE;
@@ -1949,9 +1951,8 @@ int match_mac_filter_rule(af_client_info_t *client)
 		return AF_FALSE;
 	}
 
-	mac_filter_rule_t *rule = fwx_match_mac_filter_rule(client->mac);
-	if (rule) {
-		AF_LMT_INFO("drop mac, rule_id = %d, mac = " MAC_FMT "\n", rule->rule_id, MAC_ARRAY(client->mac));
+	if (fwx_match_mac_filter_rule(client->mac, &rule_id)) {
+		AF_LMT_INFO("drop mac, rule_id = %d, mac = " MAC_FMT "\n", rule_id, MAC_ARRAY(client->mac));
 		return AF_TRUE;
 	}
 	return AF_FALSE;
@@ -2187,7 +2188,7 @@ u_int32_t check_app_action_changed(int action, u_int32_t app_id, af_client_info_
 u_int32_t fwx_hook_bypass_handle(struct sk_buff *skb, struct net_device *dev)
 {
 	flow_info_t flow;
-	af_conn_t *conn;
+	af_conn_t *conn = NULL;
 	u_int8_t smac[ETH_ALEN];
 	af_client_info_t *client = NULL;
 	u_int32_t ret = NF_ACCEPT;
@@ -2238,24 +2239,26 @@ u_int32_t fwx_hook_bypass_handle(struct sk_buff *skb, struct net_device *dev)
 	if (flow.src)
 		client->ip = flow.src;
 	is_record_whitelist = client->record_whitelist;
+	af_client_get(client);
 	AF_CLIENT_UNLOCK_W();
 
 
-	spin_lock(&af_conn_lock);
+	spin_lock_bh(&af_conn_lock);
    	conn = af_conn_find_and_add(flow.src, flow.dst, flow.sport, flow.dport, flow.l4_protocol);
 	if (!conn){
-		spin_unlock(&af_conn_lock);
-		return NF_ACCEPT;
+		spin_unlock_bh(&af_conn_lock);
+		goto out;
 	}
 
 	conn->last_jiffies = jiffies;
 	conn->total_pkts++;
-	spin_unlock(&af_conn_lock);
+	spin_unlock_bh(&af_conn_lock);
 
 
 	if (conn->app_id == 0 && conn->drop == 1){
 		//send_reset_packet(skb, &flow);
-		return NF_DROP;
+		ret = NF_DROP;
+		goto out;
 	}
 	if (conn->app_id != 0)
 	{
@@ -2271,7 +2274,7 @@ u_int32_t fwx_hook_bypass_handle(struct sk_buff *skb, struct net_device *dev)
 	else{
 		if (g_by_pass_accl) {
 			if (conn->total_pkts > 256)	{
-				return NF_ACCEPT;
+				goto out;
 			}
 		}
 		if (skb_is_nonlinear(skb))
@@ -2280,7 +2283,7 @@ u_int32_t fwx_hook_bypass_handle(struct sk_buff *skb, struct net_device *dev)
 			flow.l4_len = min(flow.l4_len, MAX_AF_SUPPORT_DATA_LEN);
 			flow.l4_data = read_skb(skb, flow.l4_data - skb->data, flow.l4_len);
 			if (!flow.l4_data)
-				return NF_ACCEPT;
+				goto out;
 			AF_LMT_DEBUG("##match nonlinear skb, len = %d\n", flow.l4_len);
 			malloc_data = 1;
 		}
@@ -2290,7 +2293,7 @@ u_int32_t fwx_hook_bypass_handle(struct sk_buff *skb, struct net_device *dev)
 
 		dpi_main(&flow);
 		conn->client_hello = flow.client_hello;
-		if (!is_record_whitelist) {
+		if (g_record_enable && !is_record_whitelist) {
 			update_url_visiting_info(client, &flow);
 			af_update_active_host_list(client, &flow);
 		}
@@ -2302,8 +2305,8 @@ u_int32_t fwx_hook_bypass_handle(struct sk_buff *skb, struct net_device *dev)
 				conn->ignore = 1;
 			}
 			else{
-				if (flow.feature && flow.feature->ignore){
-					AF_LMT_DEBUG("match ignore feature, feature = %s, appid = %d\n", flow.feature->feature ,flow.app_id);
+				if (flow.feature_ignore){
+					AF_LMT_DEBUG("match ignore feature, appid = %d\n", flow.app_id);
 					conn->ignore = 1;
 				}
 				else{
@@ -2311,7 +2314,7 @@ u_int32_t fwx_hook_bypass_handle(struct sk_buff *skb, struct net_device *dev)
 				}
 	 		}
 			conn->state = AF_CONN_DPI_FINISHED;
-			if (!conn->ignore && !is_record_whitelist)
+			if (g_record_enable && !conn->ignore && !is_record_whitelist)
 				af_update_active_app_list(client, &flow);
 			if (match_app_filter_rule(flow.app_id, client)) {
 				flow.drop = 1;
@@ -2348,6 +2351,7 @@ u_int32_t fwx_hook_bypass_handle(struct sk_buff *skb, struct net_device *dev)
 		ret = NF_DROP;
 	}
 
+out:
 	if (malloc_data)
 	{
 		if (flow.l4_data)
@@ -2355,6 +2359,9 @@ u_int32_t fwx_hook_bypass_handle(struct sk_buff *skb, struct net_device *dev)
 			kfree(flow.l4_data);
 		}
 	}
+	if (conn)
+		af_conn_put(conn);
+	af_client_put(client);
 	return ret;
 }
 
@@ -2403,6 +2410,7 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
 	}
 	client->update_jiffies = jiffies;
 	is_record_whitelist = client->record_whitelist;
+	af_client_get(client);
 	AF_CLIENT_UNLOCK_R();
 
 	app_id = fwx_ct_get_appid(ct);
@@ -2419,7 +2427,8 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
 		if (app_id > 0 && app_id < 1000){
 			if (g_appfilter_enable && ct_action) {
 				AF_LMT_DEBUG("ct drop appid = %d\n", app_id);
-				return NF_DROP;
+				ret = NF_DROP;
+				goto out;
 			}
 		}
 
@@ -2439,7 +2448,8 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
 			}
 			if (g_appfilter_enable && ct_action) {
 				AF_LMT_DEBUG("drop appid = %d, ct_action = %d\n", app_id, ct_action);
-				return NF_DROP;
+				ret = NF_DROP;
+				goto out;
 			}
 		}
 
@@ -2448,14 +2458,15 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
 	if (fwx_ct_test_bit(ct, FWX_CT_DROP_BIT)){
 		if (fwx_ct_has_valid_drop_mark(ct)) {
 			AF_LMT_DEBUG("ct drop, mark = 0x%x\n", fwx_ct_mark_get(ct));
-			return NF_DROP;
+			ret = NF_DROP;
+			goto out;
 		}
 		AF_LMT_DEBUG("ignore invalid ct drop mark, mark = 0x%x\n", fwx_ct_mark_get(ct));
 	}
 
 	app_id = fwx_ct_get_appid(ct);
 	if (app_id != 0 && fwx_ct_is_valid_appid(app_id))
-		return NF_ACCEPT;
+		goto out;
 
 
 	if (fwx_ct_test_bit(ct, FWX_CT_CLIENT_HELLO_BIT)) {
@@ -2466,11 +2477,11 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
 
 	acct = nf_conn_acct_find(ct);
 	if (!acct)
-		return NF_ACCEPT;
+		goto out;
 	total_packets = (unsigned long long)atomic64_read(&acct->counter[IP_CT_DIR_ORIGINAL].packets) + (unsigned long long)atomic64_read(&acct->counter[IP_CT_DIR_REPLY].packets);
 
 	if (total_packets > MAX_DPI_PKT_NUM)
-		return NF_ACCEPT;
+		goto out;
 
 	if (skb_is_nonlinear(skb))
 	{
@@ -2478,12 +2489,12 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
 		flow.l4_len = min(flow.l4_len, MAX_AF_SUPPORT_DATA_LEN);
 		flow.l4_data = read_skb(skb, flow.l4_data - skb->data, flow.l4_len);
 		if (!flow.l4_data)
-			return NF_ACCEPT;
+			goto out;
 		malloc_data = 1;
 	}
 	dpi_main(&flow);
 
-	if (!is_record_whitelist) {
+	if (g_record_enable && !is_record_whitelist) {
 		update_url_visiting_info(client, &flow);
 	}
 	if (flow.client_hello) {
@@ -2501,7 +2512,7 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
 		if (flow.app_id < 1000){
 			flow.ignore = 1;
 		}
-		else if (flow.feature && flow.feature->ignore){
+		else if (flow.feature_ignore){
 			fwx_ct_set_bit(ct, FWX_CT_IGNORE_BIT, 1);
 			flow.ignore = 1;
 			AF_LMT_DEBUG("gateway set ignore bit, mark = 0x%x\n", fwx_ct_mark_get(ct));
@@ -2548,6 +2559,7 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
 					&flow.src, flow.sport, &flow.dst, flow.dport, skb->len, flow.app_id);
 	}
 
+out:
 	if (malloc_data)
 	{
 		if (flow.l4_data)
@@ -2555,6 +2567,7 @@ u_int32_t fwx_hook_gateway_handle(struct sk_buff *skb, struct net_device *dev)
 			kfree(flow.l4_data);
 		}
 	}
+	af_client_put(client);
 	return ret;
 }
 
@@ -2658,6 +2671,7 @@ static struct nf_hook_ops fwx_ops[] __read_mostly = {
 #endif
 
 struct timer_list fwx_timer;
+static bool fwx_timer_stopping;
 int report_flag = 0;
 #define FWX_TIMER_INTERVAL 1
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0)
@@ -2673,7 +2687,8 @@ static void fwx_timer_func(unsigned long ptr)
 	count++;
 	af_conn_clean_timeout();
 
-	mod_timer(&fwx_timer, jiffies + FWX_TIMER_INTERVAL * HZ);
+	if (!READ_ONCE(fwx_timer_stopping))
+		mod_timer(&fwx_timer, jiffies + FWX_TIMER_INTERVAL * HZ);
 }
 
 static void init_fwx_timer(void)
@@ -2689,6 +2704,7 @@ static void init_fwx_timer(void)
 
 static void fini_fwx_timer(void)
 {
+	WRITE_ONCE(fwx_timer_stopping, true);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
 	timer_shutdown_sync(&fwx_timer);
 #else
@@ -2818,6 +2834,10 @@ void af_active_host_clean_procfs(void);
 static int __init fwx_init(void)
 {
 	int err;
+	err = af_client_work_init();
+	if (err)
+		return err;
+
 	af_conn_init();
 	netlink_fwx_init();
 	af_log_init();
@@ -2852,6 +2872,7 @@ static void fwx_fini(void)
 #else
 	nf_unregister_hooks(fwx_ops, ARRAY_SIZE(fwx_ops));
 #endif
+	af_client_exit();
 	finit_af_client_procfs();
 	af_active_app_clean_procfs();
 	af_active_host_clean_procfs();
@@ -2859,7 +2880,6 @@ static void fwx_fini(void)
 	af_clear_active_app_list();
 	af_clear_active_host_list();
 	af_log_exit();
-	af_client_exit();
 	fwx_app_filter_exit();
 	fwx_mac_filter_exit();
 	fwx_unregister_dev();

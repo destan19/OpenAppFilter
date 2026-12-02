@@ -294,6 +294,18 @@ struct af_client_visit_iter_state
 	struct hlist_node *current_visit_node;
 };
 
+static void af_client_visit_select(struct af_client_visit_iter_state *st,
+				   af_client_info_t *client)
+{
+	if (st->current_client)
+		spin_unlock_bh(&st->current_client->visit_info_lock);
+	st->current_client = client;
+	st->visit_bucket = 0;
+	st->current_visit_node = NULL;
+	if (client)
+		spin_lock_bh(&client->visit_info_lock);
+}
+
 static void *af_client_visit_get_first_client(struct seq_file *seq)
 {
 	struct af_client_visit_iter_state *st = seq->private;
@@ -302,8 +314,7 @@ static void *af_client_visit_get_first_client(struct seq_file *seq)
 	for (st->client_bucket = 0; st->client_bucket < MAX_AF_CLIENT_HASH_SIZE; st->client_bucket++) {
 		if (!list_empty(&af_client_list_table[st->client_bucket])) {
 			client = list_first_entry(&af_client_list_table[st->client_bucket], af_client_info_t, hlist);
-			st->current_client = client;
-			st->visit_bucket = 0;
+			af_client_visit_select(st, client);
 			return client;
 		}
 	}
@@ -375,9 +386,7 @@ static void *af_client_visit_get_next_client(struct seq_file *seq)
 	next = st->current_client->hlist.next;
 	if (next != &af_client_list_table[st->client_bucket]) {
 		client = list_entry(next, af_client_info_t, hlist);
-		st->current_client = client;
-		st->visit_bucket = 0;
-		st->current_visit_node = NULL;
+		af_client_visit_select(st, client);
 		return af_client_visit_get_next_visit(seq, client);
 	}
 	
@@ -385,9 +394,7 @@ static void *af_client_visit_get_next_client(struct seq_file *seq)
 	for (; st->client_bucket < MAX_AF_CLIENT_HASH_SIZE; st->client_bucket++) {
 		if (!list_empty(&af_client_list_table[st->client_bucket])) {
 			client = list_first_entry(&af_client_list_table[st->client_bucket], af_client_info_t, hlist);
-			st->current_client = client;
-			st->visit_bucket = 0;
-			st->current_visit_node = NULL;
+			af_client_visit_select(st, client);
 			return af_client_visit_get_next_visit(seq, client);
 		}
 	}
@@ -447,6 +454,7 @@ static void *af_client_visit_seq_next(struct seq_file *s, void *v, loff_t *pos)
 
 static void af_client_visit_seq_stop(struct seq_file *s, void *v)
 {
+	af_client_visit_select(s->private, NULL);
 	AF_CLIENT_UNLOCK_R();
 }
 
@@ -473,7 +481,6 @@ static int af_client_visit_seq_show(struct seq_file *s, void *v)
 	
 	sprintf(mac_str, MAC_FMT, MAC_ARRAY(st->current_client->mac));
 	
-	spin_lock_bh(&st->current_client->visit_info_lock);
 	u_int32_t cur_time = af_get_timestamp_sec();
 	u_int32_t offline_time = (cur_time > info->latest_time) ? (cur_time - info->latest_time) : 0;
 	seq_printf(s, "%-20s  %-8u %-8u %-8u  %-8u %-8u %-12lu %-12u %-10u\n",
@@ -486,8 +493,6 @@ static int af_client_visit_seq_show(struct seq_file *s, void *v)
 	           info->latest_time,
 	           info->latest_action,
 	           offline_time);
-	spin_unlock_bh(&st->current_client->visit_info_lock);
-	
 	return 0;
 }
 
@@ -568,24 +573,9 @@ int init_af_client_procfs(void)
 void finit_af_client_procfs(void)
 {
     struct net *net = &init_net;
-    int i;
-    af_client_info_t *client;
-    
-    mutex_lock(&af_client_base_dir_mutex);
-    
 
-    if (g_af_client_base_dir) {
-        AF_CLIENT_LOCK_R();
-        for (i = 0; i < MAX_AF_CLIENT_HASH_SIZE; i++) {
-            list_for_each_entry(client, &af_client_list_table[i], hlist) {
-                if (client && client->proc_dir) {
-                    remove_client_proc_dir(client);
-                }
-            }
-        }
-        AF_CLIENT_UNLOCK_R();
-    }
-    
+    /* The client workqueue has already removed all per-client directories. */
+    mutex_lock(&af_client_base_dir_mutex);
 
     remove_proc_entry(AF_CLIENT_PROC_STR, net->proc_net);
     remove_proc_entry(AF_VISIT_INFO, net->proc_net);

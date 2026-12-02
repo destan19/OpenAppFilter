@@ -8,6 +8,7 @@
 
 #include <linux/types.h>
 #include <linux/list.h>
+#include <linux/atomic.h>
 #define AF_CONN_TIMEOUT 30  
 #define AF_CONN_HASH_SIZE 256
 
@@ -20,6 +21,7 @@ typedef enum {
 
 typedef struct {
     struct hlist_node node;     
+    atomic_t refs;
     u32 src_ip;
     u32 dst_ip;
     u16 src_port;
@@ -48,6 +50,7 @@ af_conn_t* af_conn_find(u32 src_ip, u32 dst_ip,
 af_conn_t* af_conn_find_and_add(u32 src_ip, u32 dst_ip, 
                        u16 src_port, u16 dst_port, 
                        u8 protocol);
+void af_conn_put(af_conn_t *conn);
 
 void af_conn_update(af_conn_t *conn, u32 app_id, u8 drop);
 

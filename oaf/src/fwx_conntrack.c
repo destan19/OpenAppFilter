@@ -28,6 +28,12 @@ struct hlist_head af_conn_table[AF_CONN_HASH_SIZE];
 
 DEFINE_SPINLOCK(af_conn_lock);
 
+void af_conn_put(af_conn_t *conn)
+{
+    if (atomic_dec_and_test(&conn->refs))
+        kfree(conn);
+}
+
 static u32 af_conn_hash(u32 src_ip, u32 dst_ip, 
                        u16 src_port, u16 dst_port, 
                        u8 protocol)
@@ -41,7 +47,7 @@ static u32 af_conn_hash(u32 src_ip, u32 dst_ip,
 void af_conn_cleanup(void)
 {
     int i;
-    spin_lock(&af_conn_lock);
+    spin_lock_bh(&af_conn_lock);
 	af_conn_t *p = NULL;
 	struct hlist_node *n;
 
@@ -50,10 +56,10 @@ void af_conn_cleanup(void)
 		hlist_for_each_entry_safe(p, n, &af_conn_table[i], node)
 		{
 			hlist_del(&p->node);
-			kfree(p);
+			af_conn_put(p);
 		}
 	}
-    spin_unlock(&af_conn_lock);
+    spin_unlock_bh(&af_conn_lock);
 }
 
 af_conn_t *af_conn_add(u32 src_ip, u32 dst_ip, u16 src_port, u16 dst_port, u8 protocol)
@@ -66,6 +72,7 @@ af_conn_t *af_conn_add(u32 src_ip, u32 dst_ip, u16 src_port, u16 dst_port, u8 pr
         return NULL;
     }
     
+    atomic_set(&conn->refs, 1); /* Connection table reference. */
     conn->src_ip = src_ip;
     conn->dst_ip = dst_ip;
     conn->src_port = src_port;
@@ -110,17 +117,19 @@ af_conn_t* af_conn_find_and_add(u32 src_ip, u32 dst_ip, u16 src_port, u16 dst_po
     {
         conn = af_conn_add(src_ip, dst_ip, src_port, dst_port, protocol);
     }
+    if (conn)
+        atomic_inc(&conn->refs);
     return conn;
 }
 
 
 void af_conn_update(af_conn_t *conn, u32 app_id, u8 drop)
 {
-    spin_lock(&af_conn_lock);
+    spin_lock_bh(&af_conn_lock);
     conn->app_id = app_id;
     conn->drop = drop;
     conn->last_jiffies = jiffies;
-    spin_unlock(&af_conn_lock);
+    spin_unlock_bh(&af_conn_lock);
 }
 
 #define MAX_AF_CONN_CHECK_COUNT 5
@@ -132,7 +141,7 @@ void af_conn_clean_timeout(void)
     unsigned long timeout = AF_CONN_TIMEOUT * HZ;
     static int last_bucket = 0;
     int count = 0;
-    spin_lock(&af_conn_lock);
+    spin_lock_bh(&af_conn_lock);
     for (i = last_bucket; i < AF_CONN_HASH_SIZE; i++)
     {
         hlist_for_each_entry_safe(conn, n, &af_conn_table[i], node)
@@ -141,7 +150,7 @@ void af_conn_clean_timeout(void)
                 AF_LMT_INFO("clean timeout conn ok...%pI4:%d->%pI4:%d %d\n",
                  &conn->src_ip, conn->src_port, &conn->dst_ip, conn->dst_port, conn->protocol);
                 hlist_del(&(conn->node));
-                kfree(conn);
+                af_conn_put(conn);
             }
         }
         last_bucket = i;
@@ -153,7 +162,7 @@ void af_conn_clean_timeout(void)
     {
         last_bucket = 0;
     }
-    spin_unlock(&af_conn_lock);
+    spin_unlock_bh(&af_conn_lock);
 } 
 
 struct af_conn_iter_state
@@ -161,39 +170,55 @@ struct af_conn_iter_state
     unsigned int bucket;
 };
 
+static af_conn_t *af_conn_seq_first(struct af_conn_iter_state *st)
+{
+    for (; st->bucket < AF_CONN_HASH_SIZE; st->bucket++) {
+        struct hlist_node *first = af_conn_table[st->bucket].first;
+
+        if (first)
+            return hlist_entry(first, af_conn_t, node);
+    }
+    return NULL;
+}
+
+static af_conn_t *af_conn_seq_advance(struct af_conn_iter_state *st, af_conn_t *conn)
+{
+    if (conn->node.next)
+        return hlist_entry(conn->node.next, af_conn_t, node);
+    st->bucket++;
+    return af_conn_seq_first(st);
+}
 
 static void *af_conn_seq_start(struct seq_file *s, loff_t *pos)
 {
-    if (*pos == 0)
-    {
-        return SEQ_START_TOKEN;
-    }
     struct af_conn_iter_state *st = s->private;
-    while (st->bucket < AF_CONN_HASH_SIZE){
-        if (!hlist_empty(&(af_conn_table[st->bucket])))
-        {
-            return &af_conn_table[st->bucket++].first->next;
-        }
-        st->bucket++;
-    }
-    return NULL;
+    af_conn_t *conn;
+    loff_t remaining = *pos;
+
+    spin_lock_bh(&af_conn_lock);
+    st->bucket = 0;
+    if (!remaining)
+        return SEQ_START_TOKEN;
+
+    conn = af_conn_seq_first(st);
+    while (conn && --remaining)
+        conn = af_conn_seq_advance(st, conn);
+    return conn;
 }
 
 static void *af_conn_seq_next(struct seq_file *s, void *v, loff_t *pos)
 {
+    struct af_conn_iter_state *st = s->private;
+
     (*pos)++;
-    if (v == SEQ_START_TOKEN){
-        return NULL;
-    }
-    struct hlist_node *node = (struct hlist_node *)v;
-    node = node->next;
-    if (node != NULL)
-        return node;
-    return NULL;
+    if (v == SEQ_START_TOKEN)
+        return af_conn_seq_first(st);
+    return af_conn_seq_advance(st, v);
 }
 
 static void af_conn_seq_stop(struct seq_file *s, void *v)
 {
+    spin_unlock_bh(&af_conn_lock);
 }
 
 static int af_conn_seq_show(struct seq_file *s, void *v)

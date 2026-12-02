@@ -40,7 +40,7 @@ DEFINE_RWLOCK(af_client_lock);
 u32 total_client = 0;
 struct list_head af_client_list_table[MAX_AF_CLIENT_HASH_SIZE];
 
-int g_max_app_report_count = 3;
+int g_max_app_report_count = 10;
 int g_min_http_match_count = 3;
 
 static DEFINE_RWLOCK(record_whitelist_lock);
@@ -54,8 +54,64 @@ static mac_config_t g_record_whitelist;
 int af_send_msg_to_user(char *pbuf, uint16_t len);
 extern char *ipv6_to_str(const struct in6_addr *addr, char *str);
 
-static void init_client_timer(af_client_info_t *client);
-static void stop_client_timer(af_client_info_t *client);
+static struct workqueue_struct *af_client_wq;
+static void client_periodic_work(struct work_struct *work);
+
+int af_client_work_init(void)
+{
+	af_client_wq = alloc_ordered_workqueue("oaf_client", 0);
+	return af_client_wq ? 0 : -ENOMEM;
+}
+
+void af_client_get(af_client_info_t *client)
+{
+	atomic_inc(&client->refs);
+}
+
+void af_client_put(af_client_info_t *client)
+{
+	struct hlist_node *next;
+	app_visit_info_t *info;
+	int i;
+
+	if (!atomic_dec_and_test(&client->refs))
+		return;
+
+	for (i = 0; i < MAX_VISIT_INFO_HASH_SIZE; i++) {
+		hlist_for_each_entry_safe(info, next, &client->visit_info_hash[i], hlist) {
+			hlist_del(&info->hlist);
+			kfree(info);
+		}
+	}
+	kfree(client);
+}
+
+static void client_proc_create_work(struct work_struct *work)
+{
+	af_client_info_t *client = container_of(work, af_client_info_t, proc_create_work);
+
+	if (!READ_ONCE(client->retiring))
+		create_client_proc_dir(client);
+}
+
+static void client_destroy_work(struct work_struct *work)
+{
+	af_client_info_t *client = container_of(work, af_client_info_t, destroy_work);
+
+	cancel_delayed_work_sync(&client->periodic_work);
+	remove_client_proc_dir(client);
+	af_client_put(client);
+}
+
+/* Called with the client table write lock held.  Queue removal before a
+ * replacement with the same MAC can queue creation of its proc directory.
+ */
+static void retire_client_locked(af_client_info_t *client)
+{
+	WRITE_ONCE(client->retiring, true);
+	list_del(&client->hlist);
+	queue_work(af_client_wq, &client->destroy_work);
+}
 
 static int is_client_mac_filter_blocked(af_client_info_t *node)
 {
@@ -67,7 +123,7 @@ static int is_client_mac_filter_blocked(af_client_info_t *node)
 		return 0;
 	}
 
-	return fwx_match_mac_filter_rule(node->mac) ? 1 : 0;
+	return fwx_match_mac_filter_rule(node->mac, NULL);
 }
 
 int fwx_match_record_whitelist(const unsigned char *mac)
@@ -153,39 +209,14 @@ nf_client_list_init(void)
 static void
 nf_client_list_clear(void)
 {
-	int i, j;
-	af_client_info_t *p = NULL;
-	char mac_str[32] = {0};
-	struct hlist_head *head;
-	struct hlist_node *n;
-	app_visit_info_t *info;
+	int i;
+	af_client_info_t *client, *next;
 
 	AF_DEBUG("clean list\n");
 	AF_CLIENT_LOCK_W();
-	for (i = 0; i < MAX_AF_CLIENT_HASH_SIZE; i++)
-	{
-		while (!list_empty(&af_client_list_table[i]))
-		{
-			p = list_first_entry(&af_client_list_table[i], af_client_info_t, hlist);
-			memset(mac_str, 0x0, sizeof(mac_str));
-			sprintf(mac_str, MAC_FMT, MAC_ARRAY(p->mac));
-			AF_DEBUG("clean mac:%s\n", mac_str);
-			stop_client_timer(p);
-			remove_client_proc_dir(p);
-			
-			spin_lock_bh(&p->visit_info_lock);
-			for (j = 0; j < MAX_VISIT_INFO_HASH_SIZE; j++) {
-				head = &p->visit_info_hash[j];
-				hlist_for_each_entry_safe(info, n, head, hlist) {
-					hlist_del(&info->hlist);
-					kfree(info);
-				}
-			}
-			spin_unlock_bh(&p->visit_info_lock);
-			
-			list_del(&(p->hlist));
-			kfree(p);
-		}
+	for (i = 0; i < MAX_AF_CLIENT_HASH_SIZE; i++) {
+		list_for_each_entry_safe(client, next, &af_client_list_table[i], hlist)
+			retire_client_locked(client);
 	}
 	AF_CLIENT_UNLOCK_W();
 	record_whitelist_write_lock();
@@ -300,6 +331,10 @@ nf_client_add(unsigned char *mac)
 	node->create_jiffies = jiffies;
 	node->update_jiffies = jiffies;
 	node->timer_count = 0;
+	atomic_set(&node->refs, 1); /* Client table reference. */
+	INIT_DELAYED_WORK(&node->periodic_work, client_periodic_work);
+	INIT_WORK(&node->proc_create_work, client_proc_create_work);
+	INIT_WORK(&node->destroy_work, client_destroy_work);
 	spin_lock_init(&node->visit_info_lock);
 	{
 		int i;
@@ -311,9 +346,9 @@ nf_client_add(unsigned char *mac)
 
 	AF_LMT_INFO("new client mac=" MAC_FMT "\n", MAC_ARRAY(node->mac));
 	total_client++;
-	init_client_timer(node);
 	list_add(&(node->hlist), &af_client_list_table[index]);
-	create_client_proc_dir(node);
+	queue_work(af_client_wq, &node->proc_create_work);
+	schedule_delayed_work(&node->periodic_work, HZ);
 	return node;
 }
 
@@ -334,10 +369,7 @@ void check_client_expire(void)
 			if (jiffies > (node->update_jiffies + MAX_CLIENT_ACTIVE_TIME * HZ))
 			{
 				AF_INFO("del client:" MAC_FMT "\n", MAC_ARRAY(node->mac));
-				stop_client_timer(node);
-				remove_client_proc_dir(node);
-				list_del(&(node->hlist));
-				kfree(node);
+				retire_client_locked(node);
 				AF_CLIENT_UNLOCK_W();
 				return;
 			}
@@ -415,9 +447,7 @@ void flush_expired_visit_info(af_client_info_t *node)
 			
 			if (cur_timep - info->latest_time > timeout) {
 				hlist_del(&info->hlist);
-				spin_unlock_bh(&node->visit_info_lock);
 				kfree(info);
-				spin_lock_bh(&node->visit_info_lock);
 				count++;
 			}
 		}
@@ -446,9 +476,7 @@ void check_expired_visit_info(af_client_info_t *node)
 		hlist_for_each_entry_safe(info, n, head, hlist) {
 			if (cur_timep - info->latest_time > VISIT_INFO_TIMEOUT_SEC) {
 				hlist_del(&info->hlist);
-				spin_unlock_bh(&node->visit_info_lock);
 				kfree(info);
-				spin_lock_bh(&node->visit_info_lock);
 			}
 		}
 	}
@@ -484,6 +512,10 @@ int __af_visit_info_report(af_client_info_t *node)
 	struct hlist_node *tmp;
 	app_visit_info_t *info;
 	app_visit_info_t *info_array[MAX_RECORD_APP_NUM];
+	struct {
+		unsigned int app_id;
+		unsigned int latest_action;
+	} report[MAX_RECORD_APP_NUM];
 	int report_count = 0;
 
 	root_obj = cJSON_CreateObject();
@@ -511,7 +543,8 @@ int __af_visit_info_report(af_client_info_t *node)
 				info->total_num = 0;
 				continue;
 			}
-			info_array[total_count++] = info;
+			if (total_count < ARRAY_SIZE(info_array))
+				info_array[total_count++] = info;
 			info->total_num = 0; //clean all
 		}
 	}
@@ -521,17 +554,21 @@ int __af_visit_info_report(af_client_info_t *node)
 		report_count = total_count > g_max_app_report_count ? g_max_app_report_count : total_count;
 	}
 
-	visit_info_array = cJSON_CreateArray();
 	for (i = 0; i < report_count; i++) {
 		info = info_array[i];
+		report[i].app_id = info->app_id;
+		report[i].latest_action = info->latest_action;
+	}
+	spin_unlock_bh(&node->visit_info_lock);
+
+	visit_info_array = cJSON_CreateArray();
+	for (i = 0; i < report_count; i++) {
 		visit_obj = cJSON_CreateObject();
-		cJSON_AddNumberToObject(visit_obj, "appid", info->app_id);
-		cJSON_AddNumberToObject(visit_obj, "latest_action", info->latest_action);
-		info->total_num = 0;
+		cJSON_AddNumberToObject(visit_obj, "appid", report[i].app_id);
+		cJSON_AddNumberToObject(visit_obj, "latest_action", report[i].latest_action);
 		cJSON_AddItemToArray(visit_info_array, visit_obj);
 		count++;
 	}
-	spin_unlock_bh(&node->visit_info_lock);
 
 	cJSON_AddItemToObject(root_obj, "visit_info", visit_info_array);
 	out = cJSON_Print(root_obj);
@@ -814,64 +851,24 @@ static struct nf_hook_ops af_client_ops[] = {
 #endif
 
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0)
-static void client_timer_handler(struct timer_list *t)
+static void client_periodic_work(struct work_struct *work)
 {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
-    af_client_info_t *client = timer_container_of(client, t, client_timer);
-#else
-    af_client_info_t *client = from_timer(client, t, client_timer);
-#endif
-#else
-static void client_timer_handler(unsigned long data)
-{
-    af_client_info_t *client = (af_client_info_t *)data;
-#endif
-    if (!client) {
-        AF_ERROR("client timer handler: invalid client\n");
-        return;
-    }
-    
-    if (client->timer_count >= 30) {
-        __af_visit_info_report(client);
+	af_client_info_t *client = container_of(to_delayed_work(work),
+					       af_client_info_t, periodic_work);
+
+	if (READ_ONCE(client->retiring))
+		return;
+
+	if (client->timer_count >= 30) {
+		__af_visit_info_report(client);
 		client->timer_count = 0;
-    }
+	}
 
-    check_expired_visit_info(client);
-    af_update_client_status(client);
+	check_expired_visit_info(client);
+	af_update_client_status(client);
 	client->timer_count++;
-    mod_timer(&client->client_timer, jiffies + HZ * 2); 
-}
-
- void init_client_timer(af_client_info_t *client)
-{
-    if (!client) {
-        AF_ERROR("init_client_timer: invalid client\n");
-        return;
-    }
-    
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0)
-    timer_setup(&client->client_timer, client_timer_handler, 0);
-#else
-    setup_timer(&client->client_timer, client_timer_handler, (unsigned long)client);
-#endif
-    
-    mod_timer(&client->client_timer, jiffies + HZ * 1); 
-}
-
- void stop_client_timer(af_client_info_t *client)
-{
-	
-    if (!client) {
-        AF_ERROR("stop_client_timer: invalid client\n");
-        return;
-    }
-    
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
-    timer_shutdown_sync(&client->client_timer);
-#else
-    del_timer_sync(&client->client_timer);
-#endif
+	if (!READ_ONCE(client->retiring))
+		schedule_delayed_work(&client->periodic_work, HZ * 2);
 }
 
 
@@ -973,5 +970,6 @@ void af_client_exit(void)
 	nf_unregister_hooks(af_client_ops, ARRAY_SIZE(af_client_ops));
 #endif
 	nf_client_list_clear();
+	destroy_workqueue(af_client_wq);
 	return;
 }

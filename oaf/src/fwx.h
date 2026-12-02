@@ -5,7 +5,7 @@
 */
 #ifndef __FWX_H__
 #define __FWX_H__
-#define FWX_VERSION "7.0.2"
+#define FWX_VERSION "7.0.3"
 #define MAX_FWX_NL_MSG_LEN 1024
 #define FWX_TIMER_INTERVAL 1
 #define MAX_HOST_LEN 40
@@ -213,7 +213,7 @@ typedef struct flow_info{
 	u_int8_t dir;
 	u_int16_t total_len;
 	u_int8_t client_hello;
-	af_feature_node_t *feature;
+	int feature_ignore;
 }flow_info_t;
 
 

@@ -4,6 +4,8 @@
 */
 #ifndef __AF_CLIENT_H__
 #define __AF_CLIENT_H__
+#include <linux/atomic.h>
+#include <linux/workqueue.h>
 #include "fwx.h"
 struct cJSON;
 
@@ -88,7 +90,11 @@ typedef struct af_client_info
 	flow_stat_t last_flow;
 	flow_stat_t period_flow; 
 	flow_rate_t rate;
-	struct timer_list client_timer;
+	struct delayed_work periodic_work;
+	struct work_struct proc_create_work;
+	struct work_struct destroy_work;
+	atomic_t refs;
+	bool retiring;
 	unsigned int visit_app_num;
 	int active_time;
 	int inactive_time;
@@ -103,6 +109,9 @@ typedef struct af_client_info
 } af_client_info_t;
 
 int af_client_init(void);
+int af_client_work_init(void);
+void af_client_get(af_client_info_t *client);
+void af_client_put(af_client_info_t *client);
 
 void af_client_exit(void);
 af_client_info_t *find_af_client_by_ip(unsigned int ip);

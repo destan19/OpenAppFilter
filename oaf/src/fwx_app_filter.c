@@ -323,7 +323,7 @@ int fwx_del_app_id_from_rule(int rule_id, int app_id) {
 }
 
 
-app_filter_rule_t *fwx_match_app_filter_rule(int app_id, const unsigned char *mac) {
+bool fwx_match_app_filter_rule(int app_id, const unsigned char *mac, int *rule_id) {
     app_filter_rule_t *rule;
     app_id_node_t *node;
     struct mac_node *mac_node;
@@ -358,20 +358,22 @@ app_filter_rule_t *fwx_match_app_filter_rule(int app_id, const unsigned char *ma
 
         if (app_id == FWX_QUIC_PROTO) {
             if (rule->filter_quic == 1) {
+                *rule_id = rule->rule_id;
                 app_filter_read_unlock();
-                return rule;
+                return true;
             }
             continue;
         }
 
         node = find_app_id_node(&rule->app_id_list, app_id);
         if (node) {
+            *rule_id = rule->rule_id;
             app_filter_read_unlock();
-            return rule;
+            return true;
         }
     }
     app_filter_read_unlock();
-    return NULL;
+    return false;
 }
 
 int fwx_api_add_app_filter_rule(cJSON *data_obj) {
@@ -755,6 +757,7 @@ int fwx_api_flush_app_filter_rule(cJSON *data_obj) {
     app_filter_write_lock();
     list_for_each_entry_safe(rule, next, &app_filter_rule_list, list) {
         flush_app_id_list(&rule->app_id_list);
+        fwx_flush_mac_list(&rule->mac_list);
         list_del(&rule->list);
         kfree(rule);
     }
