@@ -93,10 +93,79 @@
     #pie-app-card, #bar-user-traffic-card {
         min-height: 470px;  
     }
-    #pie-app-card .chart-container, #bar-user-traffic-card .chart-container {
+    #pie-app-card .chart-container {
         min-height: 400px; 
         height: 100%;  
         max-height: none; 
+    }
+    #bar-user-traffic-card {
+        padding: 10px 12px 14px;
+    }
+    .traffic-rank-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-bottom: 12px;
+    }
+    .traffic-rank-head > .mini-title { margin-bottom: 0; }
+    .traffic-rank-legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        color: var(--chart-axis-label-color);
+        font-size: 11px;
+    }
+    .traffic-rank-legend span { display: inline-flex; align-items: center; gap: 4px; }
+    .traffic-rank-legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+    .traffic-rank-legend .up { background: #f59e0b; }
+    .traffic-rank-legend .down { background: #3b82f6; }
+    .traffic-rank-list { display: flex; flex-direction: column; gap: 13px; flex: 1; }
+    .traffic-rank-row {
+        display: grid;
+        grid-template-columns: 18px 24px minmax(0, 1fr);
+        align-items: center;
+        gap: 9px;
+        min-width: 0;
+    }
+    .traffic-rank-number { color: #64748b; font-size: 12px; text-align: center; }
+    .traffic-rank-row:nth-child(1) .traffic-rank-number { color: #3b82f6; }
+    .traffic-rank-row:nth-child(2) .traffic-rank-number { color: #06b6d4; }
+    .traffic-rank-row:nth-child(3) .traffic-rank-number { color: #f97316; }
+    .traffic-rank-details {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-rows: 17px 5px;
+        column-gap: 9px;
+        row-gap: 5px;
+        min-width: 0;
+    }
+    .traffic-rank-name {
+        display: block;
+        grid-column: 1 / -1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 12px;
+        line-height: 17px;
+    }
+    .traffic-rank-track {
+        display: flex;
+        height: 5px;
+        overflow: hidden;
+        border-radius: 4px;
+        background: rgba(148, 163, 184, 0.22);
+    }
+    .traffic-rank-up { background: #f59e0b; height: 100%; }
+    .traffic-rank-down { background: #3b82f6; height: 100%; }
+    .traffic-rank-total {
+        min-width: 55px;
+        align-self: center;
+        color: var(--chart-axis-label-color);
+        font-size: 11px;
+        text-align: right;
+        white-space: nowrap;
     }
     .tab-btn {
         padding: 4px 12px;
@@ -920,7 +989,7 @@
     .spark { height: 70px; }
     .app-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(min(64px, 100%), 1fr));
+        grid-template-columns: repeat(auto-fill, minmax(min(64px, 100%), 1fr));
         gap: 12px;
         padding: 4px 0;
         min-height: 60px;
@@ -1275,7 +1344,7 @@
         #pie-app-card, #bar-user-traffic-card {
             min-height: 350px;
         }
-        #pie-app-card .chart-container, #bar-user-traffic-card .chart-container {
+        #pie-app-card .chart-container {
             min-height: 300px;
             height: 300px;
         }
@@ -1433,8 +1502,14 @@
                 <div id="pie-app" class="chart-container"></div>
             </div>
             <div class="card" id="bar-user-traffic-card">
-                <div class="mini-title"><%:User Traffic Top8%></div>
-                <div id="bar-user-traffic" class="chart-container"></div>
+                <div class="traffic-rank-head">
+                    <div class="mini-title"><%:User Traffic Top8%></div>
+                    <div class="traffic-rank-legend">
+                        <span><i class="up"></i><%:Upstream%></span>
+                        <span><i class="down"></i><%:Downstream%></span>
+                    </div>
+                </div>
+                <div id="bar-user-traffic" class="traffic-rank-list"></div>
             </div>
 
         </div>
@@ -2400,10 +2475,9 @@
     var lineWanEl = $('#line-wan')[0];
     var lineWan = lineWanEl ? echarts.init(lineWanEl, null, { renderer: FWX_ECHART_RENDERER }) : null;
     var historyTraffic = echarts.init($('#history-traffic-chart')[0], null, { renderer: FWX_ECHART_RENDERER });
-    var barUserTraffic = echarts.init($('#bar-user-traffic')[0], null, { renderer: FWX_ECHART_RENDERER });
 
     function resizeDashboardCharts() {
-        [pieApp, lineWan, historyTraffic, barUserTraffic].forEach(function(chart) {
+        [pieApp, lineWan, historyTraffic].forEach(function(chart) {
             if (chart) {
                 chart.resize();
             }
@@ -2720,152 +2794,6 @@
             }
         }, 3000);
     }, 1500);
-
-    barUserTraffic.setOption({
-        backgroundColor: 'transparent',
-        color: [userTrafficUpColor, userTrafficDownColor],
-        textStyle: { color: axisLabelColor },
-        tooltip: {
-            trigger: 'item', 
-            axisPointer: { type: 'shadow' },
-            backgroundColor: tooltipBg,
-            textStyle: { color: tooltipText }, 
-            formatter: function(params) {
-                if (params.seriesName !== _Downstream) {
-                    return '';
-                }
-                var user = params.data.user;
-                if (!user) {
-                    return '';
-                }
-                var nameInfo = formatUserDisplayName(user);
-                var displayName = nameInfo.display;
-                var fullName = nameInfo.full;
-                var upStr = formatTraffic(user.up_bytes);
-                var downStr = formatTraffic(user.down_bytes);
-                var totalStr = formatTraffic(user.total_bytes);
-                return displayName + '<br/>' +
-                       'MAC: ' + (user.mac || '') + '<br/>' +
-                       _IP + ': ' + user.ip + '<br/>' +
-                       '<span style="color:' + userTrafficUpColor + ';">&bull;</span> ' + _Upstream + ': ' + upStr + '<br/>' +
-                       '<span style="color:' + userTrafficDownColor + ';">&bull;</span> ' + _Downstream + ': ' + downStr + '<br/>' +
-                       _Total + ': ' + totalStr;
-            },
-            confine: true 
-        },
-        legend: {
-            show: true,
-            bottom: 0,
-            textStyle: { color: axisLabelColor },
-            data: [_Upstream, _Downstream]
-        },
-        grid: {
-            left: 8,
-            right: 8,
-            top: '2%',  
-            bottom: '12%',  
-            containLabel: true
-        },
-        xAxis: {
-            type: 'value',
-            position: 'bottom',
-            min: 0,  
-            axisLabel: {
-                color: axisLabelColor,
-                fontSize: 10,
-                formatter: function(value) {
-                    return formatTraffic(value);
-                }
-            },
-            axisLine: {
-                show: true,
-                lineStyle: { color: axisLineColor } 
-            },
-            splitLine: {
-                show: false  
-            },
-            splitNumber: 6  
-        },
-        yAxis: [
-            {
-                type: 'category',
-                position: 'left',
-                boundaryGap: false,  
-                axisLabel: {
-                    color: axisLabelColor,
-                    fontSize: 12,
-                    fontWeight: 'bold',
-                    formatter: function(value, index) {
-                        return (index + 1).toString();
-                    }
-                },
-                axisLine: {
-                    show: true,
-                    lineStyle: { color: axisLineColor } 
-                },
-                splitLine: {
-                    show: false  
-                },
-                data: []
-            },
-            {
-                type: 'category',
-                position: 'right',
-                axisLabel: {
-                    show: false  
-                },
-                axisLine: {
-                    show: false
-                },
-                splitLine: {
-                    show: false
-                },
-                data: []
-            }
-        ],
-        series: [
-            {
-                name: _Upstream,
-                type: 'bar',
-                stack: 'traffic', 
-                data: [],
-                barWidth: 25,
-                barCategoryGap: '50%',
-                label: {
-                    show: false  
-                }
-            },
-            {
-                name: _Downstream,
-                type: 'bar',
-                stack: 'traffic', 
-                data: [],
-                barWidth: 25,
-                barCategoryGap: '50%',
-                label: {
-                    show: true, 
-                    position: 'right',  
-                    color: axisLabelColor,
-                    fontSize: 11,
-                    formatter: function(params) {
-                        if (params.seriesName === _Downstream) {
-                            if (params.data.user) {
-                                var nameInfo = formatUserDisplayName(params.data.user);
-                                var displayName = nameInfo.display;
-                                var totalBytes = (params.data.user.up_bytes || 0) + (params.data.user.down_bytes || 0);
-                                var totalTraffic = formatTraffic(totalBytes);
-                                return displayName + '(' + totalTraffic + ')';
-                            }
-                        }
-                        return '';
-                    },
-                    distance: 3,
-                    overflow: 'truncate',
-                    width: 130
-                }
-            }
-        ]
-    });
 
     var clientData = [];
 
@@ -3995,224 +3923,39 @@
     }
 
     function updateUserTrafficChart(data){
-        if(!data || !data.users || !Array.isArray(data.users)) {
-            barUserTraffic.setOption({
-                yAxis: [
-                    { data: [] },
-                    { data: [] }
-                ],
-                series: [
-                    { name: _Upstream, data: [] },
-                    { name: _Downstream, data: [] }
-                ]
-            });
-            resizeDashboardCharts();
+        var $container = $('#bar-user-traffic').empty();
+        var users = data && Array.isArray(data.users) ? data.users.slice(0, 8) : [];
+        if (!users.length) {
+            $container.append($('<div>').addClass('no-data').text(_NoData));
             return;
         }
 
-        var users = data.users || [];
         cacheUsersByMac(users);
-        var names = [];
-        var upValues = [];
-        var downValues = [];
-
-        users.forEach(function(user){
-            var nameInfo = formatUserDisplayName(user);
-            var displayName = nameInfo.display || _Unknown;
-            var fullName = nameInfo.full;
-            names.push(displayName);
-
-            var userInfo = {
-                name: displayName,  
-                fullName: fullName, 
-                mac: user.mac || '',
-                ip: user.ip || '',
-                hostname: user.hostname || '',
-                nickname: user.nickname || '',
-                up_bytes: user.up_bytes || 0,
-                down_bytes: user.down_bytes || 0,
-                total_bytes: user.total_bytes || 0,
-                _rawUser: user
-            };
-
-            upValues.push({
-                value: user.up_bytes || 0,
-                user: userInfo
-            });
-
-            downValues.push({
-                value: user.down_bytes || 0,
-                user: userInfo
-            });
-        });
-
-        names.reverse();
-        upValues.reverse();
-        downValues.reverse();
-
-        var userCount = users.length;
-        var gridConfig = {
-            left: 8,
-            right: 8,
-            top: '2%',  
-            bottom: '12%', 
-            containLabel: true
-        };
-
-        var maxTraffic = 0;
+        var maxTotal = 0;
         users.forEach(function(user) {
-            var total = (user.up_bytes || 0) + (user.down_bytes || 0);
-            if (total > maxTraffic) {
-                maxTraffic = total;
-            }
+            maxTotal = Math.max(maxTotal, Math.max(0, Number(user.up_bytes) || 0) + Math.max(0, Number(user.down_bytes) || 0));
         });
 
-        var calculatedMax = maxTraffic * 1.15;
-
-        var boundaryGapConfig = [0, 0]; 
-        var barCategoryGapValue = '50%'; 
-
-        if (userCount <= 3) {
-            boundaryGapConfig = [0, 0.5];
-            barCategoryGapValue = 10;
-        } else {
-            boundaryGapConfig = [0, 0];
-            barCategoryGapValue = '50%';
-        }
-
-        barUserTraffic.setOption({
-            grid: gridConfig,
-            xAxis: {
-                min: 0, 
-                max: calculatedMax 
-            },
-            yAxis: [
-                {
-                    data: names,
-                    boundaryGap: boundaryGapConfig, 
-                    axisLabel: {
-                        formatter: function(value, index) {
-                            return (names.length - index).toString();
-                        }
-                    }
-                },
-                {
-                    data: names,
-                    boundaryGap: boundaryGapConfig,  
-                    axisLabel: {
-                        show: false 
-                    }
-                }
-            ],
-            series: [
-                { 
-                    name: _Upstream,
-                    data: upValues,
-                    barWidth: 25,
-                    barCategoryGap: barCategoryGapValue,  
-                    label: {
-                        show: false 
-                    }
-                },
-                { 
-                    name: _Downstream,
-                    data: downValues,
-                    barWidth: 25,
-                    barCategoryGap: barCategoryGapValue, 
-                    label: {
-                        show: true, 
-                        position: 'right',  
-                        color: axisLabelColor,
-                        fontSize: 11,
-                        formatter: function(params) {
-                            if (params.data.user) {
-                                var totalBytes = (params.data.user.up_bytes || 0) + (params.data.user.down_bytes || 0);
-                                var totalTraffic = formatTraffic(totalBytes);
-
-                                var maxValue = calculatedMax;
-                                var percentage = totalBytes / maxValue;
-
-                                var rawUser = params.data.user._rawUser || params.data.user;
-                                var rawName = '';
-                                if (rawUser.nickname && rawUser.nickname.trim() !== '') {
-                                    rawName = rawUser.nickname;
-                                } else if (rawUser.hostname && rawUser.hostname.trim() !== '') {
-                                    rawName = rawUser.hostname;
-                                } else {
-                                    rawName = rawUser.mac || '';
-                                }
-
-                                var displayName = rawName;
-
-                                if (percentage < 0.5) {
-                                    if (isMacAddress(displayName)) {
-                                        displayName = formatMacAddress(displayName);
-                                    } else if (displayName) {
-                                        if (hasChinese(displayName)) {
-                                            var chineseChars = displayName.match(/[\u4e00-\u9fa5]/g);
-                                            if (chineseChars && chineseChars.length > 10) {
-                                                var count = 0;
-                                                var index = 0;
-                                                for (var i = 0; i < displayName.length; i++) {
-                                                    if (/[\u4e00-\u9fa5]/.test(displayName[i])) {
-                                                        count++;
-                                                        if (count === 10) {
-                                                            index = i + 1;
-                                                            break;
-                                                        }
-                                                    }
-                                                }
-                                                displayName = displayName.substring(0, index) + '...';
-                                            }
-                                        } else {
-                                            if (displayName.length > 20) {
-                                                displayName = displayName.substring(0, 17) + '...';
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    if (isMacAddress(displayName)) {
-                                        displayName = formatMacAddress(displayName);
-                                    } else if (displayName) {
-                                        if (hasChinese(displayName)) {
-                                            var chineseChars = displayName.match(/[\u4e00-\u9fa5]/g);
-                                            if (chineseChars && chineseChars.length > 5) {
-                                                var count = 0;
-                                                var index = 0;
-                                                for (var i = 0; i < displayName.length; i++) {
-                                                    if (/[\u4e00-\u9fa5]/.test(displayName[i])) {
-                                                        count++;
-                                                        if (count === 5) {
-                                                            index = i + 1;
-                                                            break;
-                                                        }
-                                                    }
-                                                }
-                                                displayName = displayName.substring(0, index) + '...';
-                                            }
-                                        } else {
-                                            if (displayName.length > 12) {
-                                                var front = displayName.substring(0, 6);
-                                                var back = displayName.substring(displayName.length - 6);
-                                                displayName = front + '...' + back;
-                                            }
-                                        }
-                                    }
-                                }
-
-                                return displayName + '(' + totalTraffic + ')';
-                            }
-                            return '';
-                        },
-                    distance: 3,
-                    overflow: 'truncate',
-                    width: 130
-                }
-            }
-        ]
+        users.forEach(function(user, index) {
+            var rawName = String(user.nickname || "").trim() || String(user.hostname || "").trim() || String(user.mac || "").trim() || _Unknown;
+            var upBytes = Math.max(0, Number(user.up_bytes) || 0);
+            var downBytes = Math.max(0, Number(user.down_bytes) || 0);
+            var totalBytes = upBytes + downBytes;
+            var upWidth = maxTotal > 0 ? upBytes / maxTotal * 100 : 0;
+            var downWidth = maxTotal > 0 ? downBytes / maxTotal * 100 : 0;
+            var $row = $('<div>').addClass('traffic-rank-row').attr('title', rawName + ' · ' + _Upstream + ': ' + formatTraffic(upBytes) + ' · ' + _Downstream + ': ' + formatTraffic(downBytes));
+            var $rank = $('<span>').addClass('traffic-rank-number').text(index + 1);
+            var $icon = $(buildDashboardDeviceIconHtml(rawName, user.mac || ""));
+            var $details = $('<div>').addClass('traffic-rank-details');
+            var $name = $('<span>').addClass('traffic-rank-name').attr('title', rawName).text(rawName);
+            var $track = $('<div>').addClass('traffic-rank-track');
+            $track.append($('<span>').addClass('traffic-rank-up').css('width', upWidth + '%'));
+            $track.append($('<span>').addClass('traffic-rank-down').css('width', downWidth + '%'));
+            var $total = $('<span>').addClass('traffic-rank-total').text(formatTraffic(totalBytes));
+            $details.append($name, $track, $total);
+            $row.append($rank, $icon, $details);
+            $container.append($row);
         });
-        resizeDashboardCharts();
     }
-
 
 //]]></script>

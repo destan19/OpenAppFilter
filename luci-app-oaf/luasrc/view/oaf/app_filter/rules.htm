@@ -2,6 +2,7 @@
 <script src="<%=resource%>/oaf/common.js"></script>
 <script src="<%=resource%>/oaf/jquery-3.7.1.min.js"></script>
 <script src="<%=resource%>/oaf/oaf_icon.js"></script>
+<%+oaf/time_chart_device_status%>
 
 <style>
     /* 规则列表样式 */
@@ -76,6 +77,15 @@
 
     .app-filter-tip a:hover {
         text-decoration: underline;
+    }
+
+    #factory-feature-tip {
+        margin: 0 0 14px;
+        border-inline-start: 3px solid #d97706;
+    }
+
+    #factory-feature-tip[hidden] {
+        display: none;
     }
     
     /* 模式列（第2列）缩小1/3 */
@@ -793,6 +803,7 @@ $(document).ready(function() {
     var allUsers = [];
     var classList = [];
     var rules = []; // 规则列表
+    var deviceClock = null;
     var currentEditingRuleId = null; // 当前正在编辑的规则ID
     var classListLoaded = false; // 标记分类列表是否已加载
     var rulesLoaded = false; // 标记规则列表是否已加载
@@ -800,6 +811,11 @@ $(document).ready(function() {
     init();
 
     function init() {
+        $.getJSON("<%=url('admin/services/oaf/feature/info')%>", function(resp) {
+            if (resp && resp.code === 2000 && resp.data && resp.data.is_factory === true) {
+                $('#factory-feature-tip').prop('hidden', false);
+            }
+        });
         loadAllUsers();
         loadClassList();
         loadRules();
@@ -859,6 +875,7 @@ $(document).ready(function() {
     function loadRules() {
         $.get("<%=url('admin/services/oaf/api/app_filter/get_filter_rules')%>", function(data) {
             if (data && data.code === 0 && Array.isArray(data.data)) {
+                deviceClock = captureTimeChartDeviceClock(data.device_time);
                 rules = data.data;
 
                 rules = rules.map(function(rule) {
@@ -1120,12 +1137,10 @@ $(document).ready(function() {
         var $chart = $('<div>').addClass('time-chart');
         var dayOrder = [1, 2, 3, 4, 5, 6, 0];
         var weekDayNames = [_Mon, _Tue, _Wed, _Thu, _Fri, _Sat, _Sun];
-
-        function parseMinutes(value) {
-            var parts = String(value || '').split(':');
-            if (parts.length < 2) return NaN;
-            return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
-        }
+        var rangesByDay = dayOrder.reduce(function(ranges, day) {
+            ranges[day] = getTimeChartRanges(timeRules, day);
+            return ranges;
+        }, []);
 
         function appendHourCell($row, day, hour) {
             var $cell = $('<div>').addClass('time-chart-cell');
@@ -1133,29 +1148,13 @@ $(document).ready(function() {
             var hourEndMinutes = (hour + 1) * 60;
             var fillRanges = [];
 
-            timeRules.forEach(function(tr) {
-                if (!tr || !Array.isArray(tr.weekdays) || !tr.start_time || !tr.end_time || tr.weekdays.indexOf(day) === -1) {
-                    return;
+            rangesByDay[day].forEach(function(range) {
+                if (range.end > hourStartMinutes && range.start < hourEndMinutes) {
+                    fillRanges.push({
+                        start: Math.max(0, range.start - hourStartMinutes),
+                        end: Math.min(60, range.end - hourStartMinutes)
+                    });
                 }
-
-                var startMinutes = parseMinutes(tr.start_time);
-                var endMinutes = parseMinutes(tr.end_time);
-                if (isNaN(startMinutes) || isNaN(endMinutes)) {
-                    return;
-                }
-
-                var ranges = startMinutes <= endMinutes
-                    ? [{ start: startMinutes, end: endMinutes }]
-                    : [{ start: startMinutes, end: 24 * 60 }, { start: 0, end: endMinutes }];
-
-                ranges.forEach(function(range) {
-                    if (range.end > hourStartMinutes && range.start < hourEndMinutes) {
-                        fillRanges.push({
-                            start: Math.max(0, range.start - hourStartMinutes),
-                            end: Math.min(60, range.end - hourStartMinutes)
-                        });
-                    }
-                });
             });
 
             if (fillRanges.length > 0) {
@@ -1216,7 +1215,15 @@ $(document).ready(function() {
             $chart.append($row);
         });
 
-        $chartContainer.append($chart);
+        $chartContainer.append(buildTimeChartDeviceStatus(
+            deviceClock, rangesByDay,
+            [_Sun, _Mon, _Tue, _Wed, _Thu, _Fri, _Sat], {
+                deviceTime: '<%:Current device time%>',
+                unavailable: '<%:Device time unavailable%>',
+                inside: '<%:Within the configured time range%>',
+                outside: '<%:Outside the configured time range%>'
+            }
+        ), $chart);
         return $chartContainer;
     }
 
@@ -2215,6 +2222,12 @@ $(document).ready(function() {
 //]]></script>
 
 <div class="cbi-section cbi-tblsection">
+    <div id="factory-feature-tip" class="app-filter-tip" role="status" hidden>
+        <span class="app-filter-tip-text">
+            <%:The current feature library is the factory version. Please update it to support more apps.%>
+            <a href="<%=url('admin/services/oaf/feature')%>"><%:Update feature%></a>
+        </span>
+    </div>
     <div class="rules-toolbar">
         <h3><%:Filter Rules%></h3>
         <button type="button" id="btn-add-rule" class="btn-primary"><%:Add Rule%></button>

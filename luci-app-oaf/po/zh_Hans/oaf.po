@@ -88,6 +88,9 @@ msgstr "特征码个数"
 msgid "Update feature"
 msgstr "特征库更新"
 
+msgid "The current feature library is the factory version. Please update it to support more apps."
+msgstr "当前特征库为出厂版本，请先更新特征库，支持更多的应用。"
+
 msgid "Feature Upgrade"
 msgstr "特征库升级"
 
@@ -696,6 +699,18 @@ msgstr "用户配置"
 
 msgid "Loading..."
 msgstr "加载中..."
+
+msgid "Current device time"
+msgstr "当前设备时间"
+
+msgid "Device time unavailable"
+msgstr "无法获取设备时间"
+
+msgid "Within the configured time range"
+msgstr "在设定时间范围内"
+
+msgid "Outside the configured time range"
+msgstr "不在设定时间范围内"
 
 msgid "Daily Time Limit"
 msgstr "上网时长模式"
@@ -1900,6 +1915,9 @@ msgstr "更新成功"
 msgid "Updating list, please wait..."
 msgstr "正在更新列表，请稍候..."
 
+msgid "Check that the device can reach the Internet by running ping www.openappfilter.com on the device."
+msgstr "请检查设备本身是否能够联网，可在设备上运行 ping www.openappfilter.com 检查。"
+
 msgid "Use this feature library version now?"
 msgstr "确定立即使用该版本的特征库吗？"
 
@@ -1952,7 +1970,7 @@ msgid "Please enter a valid Key. You can apply for a Key on the official website
 msgstr "请输入正确的Key，Key可以通过官网申请"
 
 msgid "Enter the Key to use this feature library version"
-msgstr "输入Key后可以使用该版本特征库"
+msgstr "请输入 KEY 后使用该特征库"
 
 msgid "Invalid Key. Please get the correct Key from the official website and enable the advanced feature library permission."
 msgstr "无效的Key，请通过官网获取正确的Key，并开通高级版特征库权限"

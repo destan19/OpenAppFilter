@@ -1,0 +1,76 @@
+<style>
+.time-chart-device-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 12px;
+    margin-bottom: 8px;
+    font-size: 12px;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+}
+
+.time-chart-device-status strong.in-range {
+    color: var(--primary-color, #2563eb);
+}
+</style>
+<script type="text/javascript">//<![CDATA[
+function getTimeChartRanges(timeRules, weekday) {
+    function parseMinutes(value) {
+        const parts = /^(\d{1,2}):(\d{2})$/.exec(value);
+        if (!parts || Number(parts[1]) > 23 || Number(parts[2]) > 59) return NaN;
+        return Number(parts[1]) * 60 + Number(parts[2]);
+    }
+
+    const ranges = [];
+    timeRules.forEach(function(rule) {
+        if (!rule || !Array.isArray(rule.weekdays) || !rule.weekdays.includes(weekday)) return;
+
+        const start = parseMinutes(rule.start_time);
+        const end = parseMinutes(rule.end_time);
+        if (isNaN(start) || isNaN(end)) return;
+
+        // The router includes the last minute and applies both parts to the selected weekday.
+        if (start <= end) {
+            ranges.push({start: start, end: end + 1});
+        } else {
+            ranges.push({start: start, end: 1440}, {start: 0, end: end + 1});
+        }
+    });
+    return ranges;
+}
+
+function captureTimeChartDeviceClock(value) {
+    // Treat the device's local calendar as UTC to avoid browser timezone conversion.
+    const time = typeof value === 'string' ? Date.parse(value + 'Z') : NaN;
+    return Number.isFinite(time) ? {time: time, receivedAt: performance.now()} : null;
+}
+
+function buildTimeChartDeviceStatus(deviceClock, rangesByDay, weekdays, labels) {
+    const $status = $('<div>').addClass('time-chart-device-status');
+    const $clock = $('<span>').appendTo($status);
+    const $match = $('<strong>').appendTo($status);
+
+    if (!deviceClock) {
+        $clock.text(labels.unavailable);
+        return $status;
+    }
+
+    function update() {
+        const now = new Date(deviceClock.time + (performance.now() - deviceClock.receivedAt));
+        const weekday = now.getUTCDay();
+        const minutes = now.getUTCHours() * 60 + now.getUTCMinutes();
+        const matched = rangesByDay[weekday].some(function(range) {
+            return minutes >= range.start && minutes < range.end;
+        });
+        $clock.text(labels.deviceTime + ' ' + weekdays[weekday] + ' ' + now.toISOString().slice(11, 19));
+        $match.text(matched ? labels.inside : labels.outside).toggleClass('in-range', matched);
+        setTimeout(function() {
+            if ($status[0].isConnected) update();
+        }, 1000);
+    }
+
+    update();
+    return $status;
+}
+//]]></script>

@@ -250,6 +250,7 @@ end
 function get_mac_filter_rules()
 	local json = require "luci.jsonc"
 	local utl = require "luci.util"
+	luci.http.header("Cache-Control", "no-store")
 	luci.http.prepare_content("application/json")
 	
 	
@@ -263,7 +264,7 @@ function get_mac_filter_rules()
 	
 	if resp_obj and resp_obj.code == 2000 and resp_obj.data and resp_obj.data.list then
 		local rules_data = resp_obj.data.list
-		local json_str = json.stringify({code = 0, data = rules_data, message = "success"})
+		local json_str = json.stringify({code = 0, data = rules_data, device_time = resp_obj.data.device_time, message = "success"})
 		luci.http.write(json_str)
 	else
 		
